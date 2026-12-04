@@ -1,0 +1,50 @@
+node_modules
+dist
+shots
+# recordings that may not be passed on as files (MISSING_ASSETS.md)
+public/audio/*.ogg
+public/audio/manifest.json
+# the recordings themselves, as fetched (tools/sounds.mjs fetch)
+sonniss/
+.build.log
+
+# the wizard and his recorded moves: in the game, never passed on as files (MISSING_ASSETS.md)
+mixamo/
+public/people/
+
+# online play on this PC (tools/rig.mjs): a copy of dist/ for the game host
+.rig/
+
+# Generated local hand-tracking runtime/model; restored and checksum-checked by prepare-hands.mjs.
+public/hand-tracking/wasm/
+public/hand-tracking/vision_bundle.js
+public/hand-tracking/hand_landmarker.task
+public/hand-tracking/LICENSE
+public/hand-tracking/NOTICE
+public/hand-tracking/MODEL-SOURCE.txt
+public/hand-tracking/assets.json
+deploy/releases/
+
+# Private deployment, credentials, local settings, and generated reports
+DEPLOYMENT.md
+deploy/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.log
+.npmrc
+.ssh/
+.codex/
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+coverage/
+playwright-report/
+test-results/
