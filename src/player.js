@@ -15,22 +15,24 @@ export class Walker {
     this.pitch = 0.04; // + looks down
     this.speed = 0; this.stride = 0; this.air = 0; this.landed = 0; this.grounded = true; this.mode = 'move';
     this.turned = new THREE.Vector2(); // how far the eye turned this frame
+    this.beforeMove = new THREE.Vector3();
     // A duel's way of moving, if there is one (duel.js, RULES.move): a jump whose height is held, and another in the air.
     // `hang`: carried by something else, he neither rises nor falls of himself. `steps`: jumps made in the air.
     this.kit = null; this.hang = false; this.asked = 0; this.spare = 0; this.steps = 0;
   }
 
   /** Carried so far over the ground by something other than his own feet (a gust): in short steps, kept out of trunks, stones and what is built at each, and inside the meadow. */
-  shove(dx, dz) {
-    const w = this.world, f = this.feet, n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.25));
+  shove(dx, dz, dy = 0) {
+    const w = this.world, f = this.feet, n = Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / 0.25));
     for (let i = 0; i < n; i++) {
-      f.x += dx / n; f.z += dz / n;
+      this.beforeMove.copy(f);
+      f.x += dx / n; f.z += dz / n; f.y += dy / n;
       for (const c of w.colliders) {
         if (c.tree?.down) continue;
         const ex = f.x - c.x, ez = f.z - c.z, d = Math.hypot(ex, ez), min = c.r + 0.32;
         if (d < min && d > 1e-4) { f.x = c.x + (ex / d) * min; f.z = c.z + (ez / d) * min; }
       }
-      w.blockers?.(f);
+      w.blockers?.(f, this.beforeMove, { stepUp: this.grounded && dy === 0 });
       const hx = f.x - w.home[0], hz = f.z - w.home[1], d = Math.hypot(hx, hz);
       if (d > w.edge) { f.x = w.home[0] + (hx / d) * w.edge; f.z = w.home[1] + (hz / d) * w.edge; }
     }
@@ -46,19 +48,11 @@ export class Walker {
     const wx = (inp.move.y * sy - inp.move.x * cy) * top, wz = (inp.move.y * cy + inp.move.x * sy) * top;
     const k = 1 - Math.exp(-dt * (this.grounded ? 11 : 2.5));
     this.vel.x += (wx - this.vel.x) * k; this.vel.z += (wz - this.vel.z) * k;
-    f.x += this.vel.x * dt; f.z += this.vel.z * dt;
-    // trunks and stones
-    for (const c of w.colliders) {
-      if (c.tree?.down) continue;
-      const dx = f.x - c.x, dz = f.z - c.z, d = Math.hypot(dx, dz), min = c.r + 0.32;
-      if (d < min && d > 1e-4) { f.x = c.x + (dx / d) * min; f.z = c.z + (dz / d) * min; }
-    }
-    // and whatever is built and still standing
-    w.blockers?.(f);
-    // the meadow's edge
-    { const dx = f.x - w.home[0], dz = f.z - w.home[1], d = Math.hypot(dx, dz); if (d > w.edge) { f.x = w.home[0] + (dx / d) * w.edge; f.z = w.home[1] + (dz / d) * w.edge; } }
+    this.shove(this.vel.x * dt, this.vel.z * dt);
     // the ground, and leaving it
     const g = (w.walk ?? w.ground)(f.x, f.z, f.y), kit = this.kit;
+    this.beforeMove.copy(f);
+    if (this.grounded && f.y - g > .35) { this.grounded = false; this.air = 0; this.vel.y = 0; }
     if (!kit) {
       if (this.grounded) {
         if (inp.jump) { this.vel.y = 4.6; this.grounded = false; this.air = 0; } else f.y = g;
@@ -84,6 +78,9 @@ export class Walker {
         if (f.y <= g && this.vel.y <= 0) { f.y = g; this.landed = Math.min(1, -this.vel.y / 9); this.vel.y = 0; this.grounded = true; }
       }
     }
+    const contact = w.blockers?.(f, this.beforeMove);
+    if (contact?.ceiling && this.vel.y > 0) this.vel.y = 0;
+    if (contact?.floor && this.vel.y <= 0) { this.vel.y = 0; this.grounded = true; }
     this.landed = Math.max(0, this.landed - dt * 3.2);
     this.speed = Math.hypot(this.vel.x, this.vel.z);
     if (this.grounded) this.stride += this.speed * dt;

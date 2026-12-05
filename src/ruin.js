@@ -14,6 +14,7 @@ import { conj, qmul, rotate } from './physics/builder.ts';
 import { plan } from './structures.js';
 import { DT, GRAVITY, GROUND_GROUP, ITERATIONS, Structure } from './physics/structure.ts';
 import { MATS } from './physics/materials.ts';
+import { createPlayerCollision } from './player-collision.js';
 
 const sleep = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -482,6 +483,7 @@ export async function createRuin({ air, meadow, scene, fx, say, turn }) {
   draw();
   // (as they stand now, newly raised: kept, so that all of it can be put back)
   const pos0 = pos.slice(), rot0 = rot.slice();
+  const playerCollision = createPlayerCollision({ pieces: s.pieces, ids, positions: pos, rotations: rot });
   let trees0 = null;
   // (they are raised and standing: all are held fast from the first, until something reaches them)
   holdAll(); asleep = true;
@@ -770,21 +772,10 @@ export async function createRuin({ air, meadow, scene, fx, say, turn }) {
     },
     /** How many trees no longer stand. */
     get treesDown() { return groves.filter((g) => g.state !== 'stand').length; },
-    /** Whoever walks is kept out of what still stands where it was built (f: their feet, moved if need be). What has fallen, or is only set down, they walk through. */
-    block(f) {
-      const r = 0.3;
-      for (let k = 0; k < ids.length; k++) {
-        const pc = s.pieces[ids[k]];
-        if (pc.manual || partOfK[k]) continue;
-        const hx = pc.size[0] / 2 + r, hy = pc.size[1] / 2 + r, dx = f.x - pos[k * 3], dy = -f.z - pos[k * 3 + 1];
-        if (Math.abs(dx) >= hx || Math.abs(dy) >= hy) continue;
-        if (Math.abs(pos[k * 3] - pc.pos[0]) + Math.abs(pos[k * 3 + 1] - pc.pos[1]) + Math.abs(pos[k * 3 + 2] - pc.pos[2]) > 0.15) continue;
-        const top = pos[k * 3 + 2] + pc.size[2] / 2;
-        if (top < f.y + 0.45 || top - pc.size[2] > f.y + 1.7) continue;
-        const px = hx - Math.abs(dx), py = hy - Math.abs(dy);
-        if (px < py) f.x += Math.sign(dx || 1) * px; else f.z -= Math.sign(dy || 1) * py;
-      }
-    },
+    /** Oriented-box collision includes loose props and roofs; displaced debris
+     * loses its original collider instead of leaving an invisible wall behind. */
+    block(f, previous, options) { return playerCollision.move(f, previous, options); },
+    walk(x, z, y, ground) { return Number.isFinite(y) ? playerCollision.support(x, z, y, ground) : ground; },
     /** How far along a line from o (the meadow's own measures) the first block is, within `max`; or null. */
     ray(o, d, max) {
       const po = toPhys(o), best = { t: max, any: false };
