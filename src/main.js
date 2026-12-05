@@ -83,7 +83,7 @@ let shown = true, loaded = false, told = 0.02, begun = capture, paused = false;
 let titled = false, titleT = 0, leaveTitle = null, menuUp = false;
 // (a menu over a game: what is typed and moved is the menu's, not the wizard's, whether or not the game has stopped)
 let deaf = false;
-let hands = null, enterHands = () => {}, pauseFromHand = () => {}, exitHands = () => {}, cameraBudget = null;
+let hands = null, enterHands = () => {}, exitHands = () => {}, cameraBudget = null;
 const titleEye = { position: new THREE.Vector3(), target: new THREE.Vector3() };
 const say = (text) => { told = Math.min(0.95, told + 0.1); if (loading) loading.textContent = text; bar?.style.setProperty('--p', told); };
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -173,7 +173,11 @@ scene.add(fx.group);
 say('Raising the walls');
 await turn();
 const ruin = q.has('noruin') || duelling ? null : await createRuin({ air, meadow: world, scene, fx, say, turn }).catch((e) => { console.warn('no buildings:', e); return null; });
-if (ruin) world.blockers = (f) => { ruin.block(f); world.capBlock?.(f); };
+if (ruin) {
+  world.blockers = (f, previous, options) => { const hit = ruin.block(f, previous, options); world.capBlock?.(f); return hit; };
+  const terrainWalk = world.walk.bind(world);
+  world.walk = (x, z, y) => ruin.walk(x, z, y, terrainWalk(x, z, y));
+}
 // (no WebGPU, or it failed: the meadow and the spells are all there, the buildings are not, and they are told why)
 else if (!q.has('noruin') && !duelling) lack('No buildings here: this browser has no WebGPU');
 lap('ruin');
@@ -275,8 +279,8 @@ function gustOn(dt, inp) {
   if (hop.t > 0) {
     // (fastest as it takes him, easing as it sets him down; he does not fall while it has him)
     const sp = (hop.far / D.takes) * 3 * (hop.t / D.takes) ** 2, f = walker.feet;
-    walker.shove(hop.way[0] * sp * dt, hop.way[1] * sp * dt);
-    f.y += hop.up * sp * dt; walker.vel.y = 0; walker.hang = true;
+    walker.shove(hop.way[0] * sp * dt, hop.way[1] * sp * dt, hop.up * sp * dt);
+    walker.vel.y = 0; walker.hang = true;
     if (hop.up > 0) walker.grounded = false;
     // (the gust he rides is seen: a ribbon of light and moving air where he has just been)
     for (let q = Math.max(2, sp * dt * 7); q > 0; q--) {
@@ -546,18 +550,20 @@ if (!capture) {
     setTimeout(() => hint.classList.add('faded'), 12000);
     run();
   };
-  enterHands = () => {
+  enterHands = ({ resume = true } = {}) => {
     // A webcam is an input device, not a reason to lock the mouse. Keep P/blur pause behavior.
     byPad = true;
     if (!begun) start(true);
-    if (paused) setPaused(false);
+    if (paused && resume) setPaused(false);
+    input.keys.clear(); input.pressed.clear(); input.mouse.x = input.mouse.y = 0; input.mouse.right = false;
+    padCast = false;
     third = false; input.lockable = false;
     document.exitPointerLock?.();
     told();
   };
-  pauseFromHand = () => { if (begun && shown) setPaused(!paused); };
   exitHands = () => {
     input.lockable = true; input.mouse.x = input.mouse.y = 0; byPad = false;
+    input.mouse.right = false; padCast = false;
     told();
   };
   // The ways in, and the rest of what the title's menu holds. A duel with a friend (a room of your own, and a link to
@@ -812,9 +818,9 @@ if (!capture) {
 lab.reset = resetMeadow;
 if (spells && !capture && !testing) {
   hands = createHandControls({ spells, cleave, rig: gestureHand, canvas: renderer.domElement,
-    onEnter: () => enterHands(), canAct: () => begun && shown && !paused && !deaf,
+    onEnter: options => enterHands(options), canAct: () => begun && shown && !paused && !deaf,
     budget: cameraBudget, isPaused: () => paused,
-    onPause: () => pauseFromHand(), onMouse: () => exitHands(), viewSettings });
+    onMouse: () => exitHands(), viewSettings });
   lab.hands = hands;
 }
 lab.ready = true;

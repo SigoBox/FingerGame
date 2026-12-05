@@ -1,6 +1,6 @@
 // What stands in the meadow to be broken: a hamlet at the foot of the path. A keep with its forecourt by the ford,
 // a cottage with its yard, garden and shed, a windmill on the pond's side, and the ruin of an abbey, its nave open
-// to the sky, looked down from where the path begins.
+// to the sky, looked down from where the path begins. Beyond them: a barn, a smithy, a clock tower and a market hall.
 //
 // Each is built piece by piece, as it would be: stone laid in bond with its corners tied, a timber frame with panels
 // between its posts, purlins from gable to gable with the roof laid on them, boards on joists. Every piece is a
@@ -13,16 +13,20 @@
 //
 // Inside `plan` the measures are the physics' own: x east, y north (the meadow's z, the other way about), z up.
 import { Builder, frame, len, lerp3, norm, sub } from './physics/builder.ts';
+import { NEW_BUILDING_SITES, NEW_BUILDING_PADS, NEW_BUILDING_LANES, NEW_BUILDING_YARDS, buildExtraBuildings } from './extra-buildings.js';
 
 const S2 = Math.SQRT1_2;
 /** Where each stands (x, z). */
-export const SITES = { keep: [-22, 17], cottage: [-10, 30], mill: [22.5, 20.5], abbey: [27, 42] };
+export const SITES = { keep: [-22, 17], cottage: [-10, 30], mill: [22.5, 20.5], abbey: [27, 42], barn: [-28, 30], smithy: [15, 32], ...NEW_BUILDING_SITES };
 /** Ground made level: about (x, z), so far each way, easing back into the meadow over `fall`. Those of one group lie at one height. */
 export const PADS = [
   { name: 'keep', group: 'west', x: -22, z: 19.9, hx: 6.4, hz: 7.4, fall: 4.5 },
   { name: 'cottage', group: 'west', x: -10, z: 30.3, hx: 9.5, hz: 7.3, fall: 5 },
   { name: 'mill', x: 22.5, z: 20.9, hx: 3.6, hz: 4.2, fall: 4 },
   { name: 'abbey', x: 27, z: 42, hx: 10.6, hz: 5.6, fall: 5 },
+  { name: 'barn', group: 'west', x: -28, z: 30, hx: 4.5, hz: 6.0, fall: 4.5 },
+  { name: 'smithy', x: 15, z: 32, hx: 3.5, hz: 3.5, fall: 4 },
+  ...NEW_BUILDING_PADS,
 ];
 /** Lanes, from the path to each door. */
 export const LANES = [
@@ -30,9 +34,12 @@ export const LANES = [
   [[-10.6, 33.3], [-17, 31.4], [-21.6, 28], [-22, 20.6]],
   [[-0.7, 29], [8, 30], [16, 27], [22.5, 23.6]],
   [[0, 36], [8, 40], [17.6, 42]],
+  [[-10.6, 33.1], [-17, 32], [-23, 31], [-28, 30.5]],
+  [[0, 29], [5, 30], [10, 31], [15, 31.5]],
+  ...NEW_BUILDING_LANES,
 ];
 /** Ground trodden bare (x0, z0, x1, z1), and ground sown with flowers. */
-export const YARDS = [[-16, 32.7, -8, 35.3], [-26.4, 20.5, -17.6, 25.4], [20.6, 22.6, 24.4, 24.4]];
+export const YARDS = [[-16, 32.7, -8, 35.3], [-26.4, 20.5, -17.6, 25.4], [20.6, 22.6, 24.4, 24.4], ...NEW_BUILDING_YARDS];
 export const GARDENS = [[-7.5, 34.0, -2.6, 36.9]];
 
 export function plan(gnd, trees = [], parts = []) {
@@ -318,6 +325,66 @@ export function plan(gnd, trees = [], parts = []) {
       p.piece = b.box('timber', lerp3(a, e, 0.5), [len(d), w, w], { rot: frame(norm(d)), manual: true, fixed: true, role: 'tree' });
     }
   }
+
+  // ============================================================================================================ the barn
+  {
+    const s = site('barn'), N = 11;
+    s.foot(-2.8, -4.5, 2.8, 4.5);
+    // Stone base walls: low and thick, to hold the frame and bear the weight of grain stored within
+    for (const e of [-1, 1]) {
+      for (let k = 0; k < 4; k++) s.box('stone', -2.6 + 1.75 * k, e * 4.2 - 0.2, 0, -0.85 + 1.75 * k, e * 4.2 + 0.2, 0.8, { role: 'base' });
+      for (let k = 0; k < 4; k++) s.box('stone', e * 2.5 - (e > 0 ? 0.2 : 0.15), -4.2 + 2.1 * k, 0, e * 2.5 + (e > 0 ? 0.15 : 0.2), -2.1 + 2.1 * k, 0.8, { role: 'base' });
+    }
+    // Timber frame: heavy posts at corners and along sides
+    const post = (x, y) => s.box('timber', x - 0.14, y - 0.14, 0.8, x + 0.14, y + 0.14, 4.5, { role: 'post' });
+    for (const x of [-2.5, 0, 2.5]) for (const e of [-1, 1]) post(x, e * 4.2);
+    for (const y of [-2.1, 0, 2.1]) for (const e of [-1, 1]) post(e * 2.5, y);
+    // Plate along the top
+    for (const e of [-1, 1]) {
+      s.box('timber', -2.6, e * 4.2 - 0.14, 4.5, 2.6, e * 4.2 + 0.14, 4.7, { role: 'plate' });
+      s.box('timber', e * 2.5 - 0.14, -4.3, 4.5, e * 2.5 + 0.14, 4.3, 4.7, { role: 'plate' });
+    }
+    // Weatherboard cladding between posts: horizontal boards, some split by wear
+    for (const e of [-1, 1]) {
+      for (let k = 0; k < 5; k++) {
+        const x0 = -2.5 + 1.25 * k + 0.15, x1 = x0 + 1.0;
+        for (let r = 0; r < 12; r++) s.box('board', x0, e * 4.35 - 0.1, 0.8 + r * 0.3, x1, e * 4.35 + 0.1, 1.1 + r * 0.3, { role: 'cladding' });
+      }
+      for (let k = 0; k < 4; k++) {
+        const y0 = -4.0 + 2.0 * k + 0.15, y1 = y0 + 1.7;
+        for (let r = 0; r < 12; r++) s.box('board', e * 2.6 - 0.1, y0, 0.8 + r * 0.3, e * 2.6 + 0.1, y1, 1.1 + r * 0.3, { role: 'cladding' });
+      }
+    }
+    // Large double doors on south end
+    s.box('board', -0.9, -4.3, 0.8, -0.05, -4.22, 3.2, { role: 'door' });
+    s.box('board', 0.05, -4.3, 0.8, 0.9, -4.22, 3.2, { role: 'door' });
+    // Loft opening on north end, high up
+    s.box('timber', -0.6, 4.3 - 0.08, 3.5, 0.6, 4.3 + 0.08, 4.4, { role: 'rail' });
+    // Pitched roof, steeper than cottage: boards laid over purlins
+    gable(s, { h: 3.3, a0: -4.5, a1: 4.5, z0: 4.7, along: 'y', off: 0, wall: 'board' });
+  }
+
+  // ============================================================================================================ the smithy
+  {
+    const s = site('smithy');
+    s.foot(-2.0, -2.0, 2.0, 2.0);
+    // Stone walls: thick and heavy, to hold heat and bear the chimney
+    ring(s, { n: 4, courses: 8, H: 0.5, openings: [{ wall: 'y-', c0: 0, c1: 4, w: 0.9 }] });
+    // Door
+    s.box('board', -0.45, -1.85, 0, 0.45, -1.77, 2.0, { role: 'door' });
+    // Small window on east side, narrow and high
+    for (const c of [5, 6]) s.box('timber', 1.85, -0.3, c * 0.5, 2.05, 0.3, c * 0.5 + 0.5, { role: 'ashlar' });
+    // Chimney: stone stack on north wall, rising high
+    for (let c = 0; c < 10; c++) s.box('stone', -0.5, 1.6, 4.0 + c * 0.5, 0.5, 2.3, 4.5 + c * 0.5, { role: c < 8 ? 'quoin' : 'band' });
+    // Roof: simple pitch, timber beams visible
+    gable(s, { h: 2.3, a0: -2.0, a1: 2.0, z0: 4.0, along: 'y', off: 0, wall: 'board' });
+    // Anvil stand inside: heavy timber block
+    s.box('timber', -0.6, 0.3, 0.05, 0.6, 1.0, 0.85, { role: 'crate', manual: true });
+    // Barrel of water for quenching
+    s.box('board', 1.2, 0.5, 0.05, 1.7, 1.0, 0.75, { role: 'barrel', manual: true });
+  }
+
+  buildExtraBuildings({ site, ring, gable });
 
   // ============================================================================================================ the ground about them
   // What falls must land on something: squares of ground five metres across, each as high as the meadow is there.

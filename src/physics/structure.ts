@@ -245,13 +245,14 @@ export class Structure {
   /** A joint seen broken at a readback (World.onBreak). */
   markBroken(j: Joint): number {
     const i = this.weldOf.get(j) ?? -1;
-    if (i >= 0 && this.joints[i]) {
-      this.joints[i] = null;
-      this.broken++;
-      this.order.push(i);
-      this.wake(this.welds[i].a);
-      this.wake(this.welds[i].b);
-    }
+    // A readback started before reset may still report the old joint. It must not
+    // clear a replacement that now occupies the same weld.
+    if (i < 0 || this.joints[i] !== j) return -1;
+    this.joints[i] = null;
+    this.broken++;
+    this.order.push(i);
+    this.wake(this.welds[i].a);
+    this.wake(this.welds[i].b);
     return i;
   }
 
@@ -315,10 +316,20 @@ export class Structure {
   private kept: Float32Array | null = null;
   private first: Float32Array | null = null;
 
-  /** Every weld that has broken is made again (its pieces must be back where they were built). `renew` then makes them all as they first were. */
+  /** Rebuild every weld after a full reset. Discard intact joints too: their GPU
+   * records may already contain a fracture not yet delivered by async readback.
+   * Pieces must be back where they were built; `renew` restores standing loads. */
   remakeAll(): number {
+    this.joints.forEach((j, i) => {
+      if (!j) return;
+      j.remove();
+      this.weldOf.delete(j);
+      this.joints[i] = null;
+    });
+    this.broken = this.welds.length;
+    this.mending.length = 0;
     let n = 0;
-    this.welds.forEach((_, i) => { if (!this.joints[i] && this.reweld(i)) n++; });
+    this.welds.forEach((_, i) => { if (this.reweld(i)) n++; });
     this.order.length = 0;
     return n;
   }

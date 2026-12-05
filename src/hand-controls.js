@@ -5,7 +5,7 @@ import { GestureCommands } from './gesture-commands.js';
 import { GestureNavigation, applyNavigation } from './gesture-navigation.js';
 import './hand-controls.css';
 
-export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAct, budget, isPaused, onPause, onMouse, viewSettings }) {
+export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAct, budget, isPaused, onMouse, viewSettings }) {
   const tracker = new GestureState(), bridge = new GestureBridge(spells, cleave);
   const resolution = new HandResolution();
   const commands = new GestureCommands();
@@ -13,7 +13,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
   let mode = 'off', worker = null, stream = null, generation = 0, frameLoop = 0, busy = false;
   let latest = null, queue = [], lastResult = 0, lastSent = 0, videoTime = -1, simulatedDown = false;
   let simulatedPoint = { x: .55, y: -.05 }, permissionPending = false;
-  let simulatedNumber = 0, simulationTimer = 0;
+  let simulatedNumber = 0, simulationTimer = 0, gestureEnabled = true, inputEpoch = 0;
   const performanceStats = { frames: 0, inferenceMs: 0, copyMs: 0, latencyMs: 0,
     sourceWidth: 0, sourceHeight: 0, inputWidth: 0, inputHeight: 0 };
   let averageInference = 0, metricsAt = 0, lastMetricFrames = 0, lastMetricTime = 0, detectionHz = 0, lastDetection = 0;
@@ -26,6 +26,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     <label class="hand-spell">法术 <select aria-label="手势法术"><option value="8">切割</option><option value="0">火球</option><option value="1">冰霜</option><option value="2">风</option><option value="3">生长</option><option value="4">爆破</option><option value="5">黑洞</option><option value="6">龙卷风</option><option value="7">时间</option></select></label>
     <details class="hand-settings"><summary>设置</summary>
     <label class="hand-spell">游戏画质 <select aria-label="游戏画质"><option value="auto">自动流畅</option><option value="low">低画质</option><option value="original">原画质</option></select></label>
+    <label class="hand-spell">操作 <select aria-label="操作方式" disabled><option value="gesture">手势</option><option value="keyboard">键鼠</option></select></label>
     <label class="hand-spell">漫游 <select aria-label="手势漫游"><option value="on">开启</option><option value="off">关闭</option></select></label>
     <label class="hand-spell">摄像头预算 <select aria-label="摄像头性能"><option value="balanced">均衡</option><option value="fast">低延迟</option><option value="original">原画质</option></select></label>
     <label class="hand-spell">输入 <select aria-label="识别分辨率"><option value="auto">自动</option><option value="640">640</option><option value="480">480</option><option value="320">320</option></select></label>
@@ -41,15 +42,17 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
   const select = panel.querySelector('select');
   const performanceSelect = panel.querySelector('[aria-label="摄像头性能"]'), metrics = panel.querySelector('.hand-metrics');
   const inputSelect = panel.querySelector('[aria-label="识别分辨率"]');
+  const inputModeSelect = panel.querySelector('[aria-label="操作方式"]');
+  inputModeSelect.addEventListener('change', () => setGestureEnabled(inputModeSelect.value === 'gesture'));
   const handSelect = panel.querySelector('[aria-label="玩家手模型"]');
   handSelect.addEventListener('change', async () => {
     if (handSelect.value === 'off') { rig.dispose(); return; }
-    if (mode !== 'camera') return;
-    const token = generation;
+    if (mode !== 'camera' || !gestureEnabled) return;
+    const token = generation, epoch = inputEpoch;
     try {
       await rig.load();
-      if (token !== generation) return;
-      if (handSelect.value === 'off') rig.dispose();
+      if (token !== generation || epoch !== inputEpoch) return;
+      if (handSelect.value === 'off' || !gestureEnabled) rig.dispose();
     } catch (e) { label(`手模型加载失败：${e.message}`, true); }
   });
   const graphicsSelect = panel.querySelector('[aria-label="游戏画质"]');
@@ -85,13 +88,35 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     panel.classList.toggle('has-error', error); modeBadge.title = text;
   };
   const lost = () => { tracker.reset(); bridge.cancel(); navigation.reset(); latest = null; queue = []; rig.update(null); };
+  function setGestureEnabled(enabled) {
+    if (mode === 'off' || gestureEnabled === enabled) return;
+    inputEpoch++; gestureEnabled = enabled;
+    simulatedDown = false;
+    // Never turn an input hand-off (from either device) into a release/fire action.
+    lost(); spells.cancel(); spells.aimAt(null);
+    spells.externalInput = enabled;
+    canvas.classList.toggle('hand-input', enabled);
+    inputModeSelect.value = enabled ? 'gesture' : 'keyboard';
+    preview.hidden = mode !== 'camera' || !enabled;
+    if (!enabled) {
+      rig.dispose(); modeBadge.textContent = '键鼠 · 识别中';
+      label('键鼠操作；摄像头低频识别 2 切回手势，4 彻底关闭摄像头'); onMouse();
+    } else {
+      modeBadge.textContent = mode === 'camera' ? '摄像头' : '模拟';
+      label('已切回手势，请先张开手准备施法'); onEnter({ resume: false });
+      if (mode === 'camera' && handSelect.value !== 'off') {
+        const token = generation, epoch = inputEpoch;
+        rig.load().catch(e => { if (token === generation && epoch === inputEpoch) label(`手模型加载失败：${e.message}`, true); });
+      }
+    }
+  }
   // Do not let control-panel clicks become the game's global start/lock/cast events.
   for (const event of ['pointerdown', 'mousedown', 'mouseup', 'wheel']) panel.addEventListener(event, (e) => e.stopPropagation());
   for (const event of ['keydown', 'keyup']) panel.addEventListener(event, (e) => {
     if (e.target.tagName === 'SELECT' || ['Enter', 'Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.stopPropagation();
   });
   function stop(message = '鼠标模式', error = false) {
-    generation++; permissionPending = false; clearTimeout(frameLoop);
+    generation++; inputEpoch++; gestureEnabled = true; permissionPending = false; clearTimeout(frameLoop);
     clearInterval(simulationTimer); simulationTimer = 0;
     budget?.deactivate();
     worker?.terminate(); worker = null;
@@ -101,12 +126,14 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     resolution.reset(inputSelect.value);
     canvas.classList.remove('hand-input'); panel.classList.remove('on');
     cameraButton.disabled = simButton.disabled = false; cameraButton.textContent = '启用摄像头'; simButton.textContent = '鼠标模拟';
-    lost(); spells.externalInput = false; commands.reset(); label(message, error); onMouse();
+    inputModeSelect.disabled = true; inputModeSelect.value = 'gesture';
+    lost(); spells.cancel(); spells.externalInput = false; commands.reset(); label(message, error); onMouse();
     rig.dispose();
   }
   function choose() { lost(); spells.cancel(); spells.select(Number(select.value)); }
   function startMode(next) {
     stop(); mode = next; canvas.classList.add('hand-input'); panel.classList.add('on');
+    inputModeSelect.disabled = false;
     modeBadge.textContent = next === 'simulate' ? '模拟' : '摄像头';
     choose(); spells.externalInput = true; onEnter();
     if (next === 'simulate') simulationTimer = setInterval(() => {
@@ -125,12 +152,12 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     label('鼠标模拟：按住左键划线，松手切割（未启用摄像头）。');
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (mode !== 'simulate') return;
+    if (mode !== 'simulate' || !gestureEnabled) return;
     const box = canvas.getBoundingClientRect();
     simulatedPoint = { x: (e.clientX - box.left) / box.width * 2 - 1, y: 1 - (e.clientY - box.top) / box.height * 2 };
   });
   canvas.addEventListener('pointerdown', (e) => {
-    if (mode !== 'simulate' || e.button !== 0) return;
+    if (mode !== 'simulate' || !gestureEnabled || e.button !== 0) return;
     simulatedDown = true; canvas.setPointerCapture(e.pointerId); e.preventDefault();
   });
   canvas.addEventListener('pointerup', (e) => { if (e.button === 0) simulatedDown = false; });
@@ -147,12 +174,17 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
   function receive(points) {
     lastResult = performance.now();
     const wasCasting = tracker.pinched || bridge.casting;
-    // Commands are checked even while the world is paused, so "2" can resume and "4" can close the camera.
+    // Keep 2/4 available while paused or using keyboard input, but never let these samples steer/cast.
     const selection = commands.update(points, lastResult, {
-      casting: tracker.pinched || bridge.casting || cleave?.busy, paused: isPaused(),
+      casting: tracker.pinched || bridge.casting || cleave?.busy, paused: isPaused(), keyboard: !gestureEnabled,
     });
     if (selection.action === 'mouse') { stop(); return; }
-    if (selection.action === 'pause') { lost(); onPause(); label(isPaused() ? '已暂停' : '继续'); }
+    if (selection.action === 'toggleInput') { setGestureEnabled(!gestureEnabled); return; }
+    if (!gestureEnabled) {
+      // Do not call bridge.cancel() here: native mouse input may be holding its own spell.
+      latest = null; queue = []; navigation.reset();
+      modeBadge.textContent = '键鼠 · 识别中'; return;
+    }
     if (selection.action === 'next') {
       spells.release(); spells.select(spells.selected + 1); select.value = String(spells.selected);
     }
@@ -189,7 +221,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     }
   }
   function drawPreview(points) {
-    if (body.hidden || mode !== 'camera') return;
+    if (body.hidden || mode !== 'camera' || !gestureEnabled) return;
     ctx.clearRect(0, 0, 640, 480);
     if (!points) return;
     const edges = [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[17,0]];
@@ -230,6 +262,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
       if (handSelect.value !== 'off') await rig.load();
       if (token !== generation) return;
       mode = 'camera'; permissionPending = false; busy = false; lastSent = 0; videoTime = -1; lastResult = performance.now();
+      inputModeSelect.disabled = false;
       budget?.activate(performanceSelect.value); lastMetricTime = performance.now(); lastMetricFrames = performanceStats.frames;
       canvas.classList.add('hand-input'); panel.classList.add('on'); preview.hidden = false; modeBadge.textContent = '摄像头';
       choose(); spells.externalInput = true; onEnter(); cameraButton.textContent = '关闭摄像头'; simButton.disabled = false;
@@ -258,7 +291,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
         // A timer decouples camera scheduling from a slow WebGL animation frame. Never queue a second inference.
         frameLoop = setTimeout(() => frames(performance.now()), 16);
         const interval = Math.max(budget?.detectionMs ?? 84, averageInference * 1.25,
-          canAct() ? (latest?.tracked || latest?.coasting ? 0 : 140) : 160);
+          !gestureEnabled ? 150 : canAct() ? (latest?.tracked || latest?.coasting ? 0 : 140) : 160);
         if (busy || now - lastSent < interval || video.readyState < 2 || video.currentTime === videoTime) return;
         busy = true; lastSent = now; videoTime = video.currentTime;
         try {
@@ -281,7 +314,8 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     }
   }
   return {
-    get active() { return mode !== 'off'; }, get mode() { return mode; },
+    get active() { return mode !== 'off' && gestureEnabled; }, get mode() { return mode; },
+    get inputMode() { return mode !== 'off' && gestureEnabled ? 'gesture' : 'keyboard'; },
     get paused() { return isPaused(); },
     get performance() { return { ...performanceStats, hz: performance.now() - lastDetection < 1500 ? detectionHz : 0 }; },
     get inputQuality() { return { mode: resolution.mode, width: resolution.width, reason: resolution.reason }; },
@@ -289,7 +323,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
     get navigationMode() { return navigation.mode; },
     get lookDirection() { return navigation.direction; },
     navigate(input, dt, active) {
-      if (!active || mode === 'off' || navigationSelect.value === 'off' || tracker.pinched || bridge.casting || cleave?.busy) {
+      if (!active || mode === 'off' || !gestureEnabled || navigationSelect.value === 'off' || tracker.pinched || bridge.casting || cleave?.busy) {
         navigation.reset(); return;
       }
       applyNavigation(input, navigation.read(performance.now(), dt));
@@ -306,6 +340,7 @@ export function createHandControls({ spells, cleave, rig, canvas, onEnter, canAc
         metricsAt = lastMetricTime = now; lastMetricFrames = performanceStats.frames;
       }
       if (Number(select.value) !== spells.selected) select.value = String(spells.selected);
+      if (!gestureEnabled) return;
       if (!active) { lost(); return; }
       for (const state of queue.splice(0)) bridge.apply(state, active);
       // Wall-clock watchdog: missing worker responses obey the same non-renewable grace deadline.

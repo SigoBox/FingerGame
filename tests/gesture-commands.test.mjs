@@ -23,16 +23,63 @@ test('pointing, open palm, pinch and fist cannot trigger any command', () => {
 test('invalid landmarks are rejected', () => {
   for (const p of [null, [], pose(2).map(x => ({...x, z: NaN}))]) assert.equal(commandNumber(p), 0);
 });
-test('number 3 selects exactly once even if held', () => {
-  const c = new GestureCommands(), results = hold(c,3,0,3000);
-  assert.deepEqual(results.filter(r => r.action).map(r => r.action), ['next']);
+test('number 3 first confirms after 300 ms, then repeats every second while held', () => {
+  const c = new GestureCommands(), results = hold(c,3,0,3500);
+  assert.deepEqual(results.flatMap((r,i) => r.action ? [[i * 100, r.action]] : []),
+    [[300,'next'],[1300,'next'],[2300,'next'],[3300,'next']]);
 });
-test('number 2 pauses once and can resume only after neutral release', () => {
+
+test('repeat cadence is based on actual trigger time, never a catch-up burst', () => {
+  const c = new GestureCommands(); hold(c,3,0,1200);
+  assert.equal(c.update(pose(3),1375).action,'next');
+  for(let t=1475;t<=2374;t+=100) assert.equal(c.update(pose(3),t).action,null);
+  assert.equal(c.update(pose(3),2375).action,'next');
+  assert.equal(c.update(pose(3),2376).action,null);
+  assert.equal(c.update(pose(3),7000).action,null); // no observations during the gap
+  assert.equal(c.update(pose(3),7100).action,null);
+  assert.equal(c.update(pose(3),7200).action,null);
+  assert.equal(c.update(pose(3),7300).action,'next');
+  assert.equal(c.update(pose(3),7301).action,null);
+});
+
+test('missing or briefly neutral observations stop repeats and require a fresh dwell', () => {
+  for(const interrupted of [null,simulatedHand()]) {
+    const c = new GestureCommands(); hold(c,3,0,1100);
+    assert.equal(c.update(interrupted,1200).action,null);
+    assert.equal(c.update(pose(3),1300).action,null);
+    assert.equal(c.update(pose(3),1500).action,null);
+    assert.equal(c.update(pose(3),1600).action,'next');
+  }
+});
+
+test('pause, casting and keyboard mode stop repeating three until newly confirmed', () => {
+  for(const blocked of [{paused:true},{casting:true},{keyboard:true}]) {
+    const c = new GestureCommands(); hold(c,3,0,1000);
+    assert.ok(hold(c,3,1100,1600,blocked).every(r=>r.action===null));
+    assert.equal(c.update(pose(3),2800).action,null);
+    assert.equal(c.update(pose(3),3000).action,null);
+    assert.equal(c.update(pose(3),3100).action,'next');
+  }
+});
+
+test('two and four never acquire the repeat behavior of three', () => {
+  for(const n of [2,4]) assert.equal(hold(new GestureCommands(),n,0,5000).filter(r=>r.action).length,1);
+});
+
+test('releasing three resets its first-trigger timing and reset clears repeat state', () => {
+  const c = new GestureCommands(); hold(c,3,0,1500); neutral(c,1600);
+  assert.equal(c.update(pose(3),2100).action,null);
+  assert.equal(c.update(pose(3),2400).action,'next');
+  c.reset();
+  assert.equal(c.update(pose(3),2500).action,null);
+  assert.equal(c.update(pose(3),2800).action,'next');
+});
+test('number 2 toggles input only once and can toggle back after neutral release', () => {
   const c = new GestureCommands();
-  assert.equal(hold(c,2).filter(r=>r.action==='pause').length, 1);
+  assert.equal(hold(c,2).filter(r=>r.action==='toggleInput').length, 1);
   assert.equal(hold(c,2,1300,600,{paused:true}).filter(r=>r.action).length, 0);
   neutral(c,2000);
-  assert.equal(hold(c,2,2500,900,{paused:true}).filter(r=>r.action==='pause').length, 1);
+  assert.equal(hold(c,2,2500,900,{keyboard:true}).filter(r=>r.action==='toggleInput').length, 1);
 });
 test('number 4 needs a deliberate one-second hold', () => {
   const c=new GestureCommands();
@@ -68,7 +115,7 @@ test('three now confirms after 300 ms, not from one transient observation', () =
   assert.equal(c.update(pose(3),200).action,null);
   assert.equal(c.update(pose(3),300).action,'next');
 });
-test('thumb plus index and middle is an alternative three, not pause', () => {
+test('thumb plus index and middle is an alternative three, not input toggle', () => {
   const points=pose(2);
   points[4]={x:points[5].x+.165,y:points[5].y-.06,z:0};
   assert.equal(commandNumber(points),3);
@@ -76,11 +123,12 @@ test('thumb plus index and middle is an alternative three, not pause', () => {
   assert.equal(c.update(points,300).action,'next');
 });
 test('a brief tracking gap cannot complete a previously half-held command', () => {
-  const c=new GestureCommands();hold(c,3,0,300);
-  c.update(null,400);assert.equal(c.update(pose(3),500).action,null);
-  assert.equal(c.update(pose(3),800).action,null);
+  const c=new GestureCommands();hold(c,3,0,200);
+  c.update(null,300);assert.equal(c.update(pose(3),400).action,null);
+  assert.equal(c.update(pose(3),600).action,null);
+  assert.equal(c.update(pose(3),700).action,'next');
 });
-test('losing the hand cannot unlatch pause and toggle it again on reappearance', () => {
+test('losing the hand cannot unlatch input toggle and repeat it on reappearance', () => {
   const c=new GestureCommands();hold(c,2);
   c.update(null,1300);c.update(null,2300);
   assert.equal(hold(c,2,2400,1000,{paused:true}).filter(r=>r.action).length,0);
@@ -95,9 +143,20 @@ test('spells cannot switch while drawing or paused', () => {
     assert.ok(results.every(r=>!r.action&&!r.blockCast));
   }
 });
-test('pause and mouse escape remain available during casting', () => {
-  assert.equal(hold(new GestureCommands(),2,0,900,{casting:true}).filter(r=>r.action==='pause').length,1);
+test('input toggle and mouse escape remain available during casting', () => {
+  assert.equal(hold(new GestureCommands(),2,0,900,{casting:true}).filter(r=>r.action==='toggleInput').length,1);
   assert.equal(hold(new GestureCommands(),4,0,1200,{casting:true}).filter(r=>r.action==='mouse').length,1);
+});
+
+test('keyboard mode ignores three but still permits two and four',()=>{
+  assert.ok(hold(new GestureCommands(),3,0,1500,{keyboard:true}).every(r=>!r.action&&!r.blockCast));
+  assert.equal(hold(new GestureCommands(),2,0,900,{keyboard:true}).filter(r=>r.action==='toggleInput').length,1);
+  assert.equal(hold(new GestureCommands(),4,0,1200,{keyboard:true}).filter(r=>r.action==='mouse').length,1);
+});
+test('two can switch input while paused but never returns a pause action',()=>{
+  const results=hold(new GestureCommands(),2,0,900,{paused:true,keyboard:true});
+  assert.equal(results.filter(r=>r.action==='toggleInput').length,1);
+  assert.ok(results.every(r=>r.action!=='pause'));
 });
 test('low frame-rate gaps do not count toward the dwell', () => {
   const c=new GestureCommands();c.update(pose(3),0);

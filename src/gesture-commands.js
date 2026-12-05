@@ -15,13 +15,13 @@ export function commandNumber(points) {
   return ({ '1,1,-1,-1': 2, '1,1,1,-1': 3, '1,1,1,1': 4 })[pose] ?? 0;
 }
 
-const COMMANDS = { 2: 'pause', 3: 'next', 4: 'mouse' };
+const COMMANDS = { 2: 'toggleInput', 3: 'next', 4: 'mouse' };
 export class GestureCommands {
-  constructor({ releaseMs = 300, maxGapMs = 400, holdMs = { 2: 650, 3: 300, 4: 1000 } } = {}) {
-    this.releaseMs = releaseMs; this.maxGapMs = maxGapMs; this.holdMs = holdMs; this.reset();
+  constructor({ releaseMs = 300, maxGapMs = 400, repeatMs = 1000, holdMs = { 2: 650, 3: 300, 4: 1000 } } = {}) {
+    this.releaseMs = releaseMs; this.maxGapMs = maxGapMs; this.repeatMs = repeatMs; this.holdMs = holdMs; this.reset();
   }
-  reset() { this.candidate = 0; this.since = null; this.neutralSince = null; this.latched = false; this.last = null; }
-  update(points, now, { casting = false, paused = false } = {}) {
+  reset() { this.candidate = 0; this.since = null; this.neutralSince = null; this.latched = false; this.latchedNumber = 0; this.firedAt = null; this.last = null; }
+  update(points, now, { casting = false, paused = false, keyboard = false } = {}) {
     const number = commandNumber(points);
     const out = (phase, blockCast = false, action = null, progress = 0) => ({ phase, number, blockCast, action, progress });
     if (!Number.isFinite(now)) return out('idle');
@@ -31,26 +31,39 @@ export class GestureCommands {
       this.candidate = 0; this.since = null; this.neutralSince = null; this.last = now;
       return out('idle', this.latched);
     }
-    if (this.last !== null && now - this.last > this.maxGapMs) { this.candidate = 0; this.since = null; }
+    if (this.last !== null && now - this.last > this.maxGapMs) { this.candidate = 0; this.since = null; this.neutralSince = null; }
     this.last = now;
+    const nextBlocked = casting || paused || keyboard;
     if (this.latched) {
       if (number) this.neutralSince = null;
       else {
         this.neutralSince ??= now;
         if (now - this.neutralSince >= this.releaseMs) {
-          this.latched = false; this.candidate = 0; this.since = null; this.neutralSince = null;
+          this.reset(); this.last = now;
           return out('idle');
         }
       }
+      // Only 3 repeats. A new observation must still confirm 3; never queue
+      // missed repeats or continue switching after loss, pause or an input handoff.
+      if (this.latchedNumber === 3 && number === 3 && !nextBlocked) {
+        if (this.candidate !== 3) { this.candidate = 3; this.since = now; }
+        const progress = Math.min(1, (now - this.since) / this.holdMs[3], (now - this.firedAt) / this.repeatMs);
+        if (progress >= 1) {
+          this.firedAt = now;
+          return out('triggered', true, COMMANDS[3], 1);
+        }
+        return out('holding', true, null, progress);
+      }
+      this.candidate = 0; this.since = null;
       return out('release', true);
     }
-    if (!number || (number === 3 && (casting || paused))) {
+    if (!number || (number === 3 && nextBlocked)) {
       this.candidate = 0; this.since = null; return out('idle');
     }
     if (number !== this.candidate) { this.candidate = number; this.since = now; }
     const progress = Math.min(1, (now - this.since) / this.holdMs[number]);
     if (progress < 1) return out('holding', true, null, progress);
-    this.latched = true; this.neutralSince = null;
+    this.latched = true; this.latchedNumber = number; this.firedAt = now; this.neutralSince = null;
     return out('triggered', true, COMMANDS[number], 1);
   }
 }
